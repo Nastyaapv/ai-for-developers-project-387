@@ -183,7 +183,10 @@ op updateEventType(@path id: string, @body body: UpdateEventTypeRequest):
 @delete
 op archiveEventType(@path id: string): NoContentResponse | NotFoundProblemResponse;
 
-/** Предстоящие встречи всех типов, по времени начала. */
+/** Предстоящие встречи всех типов или выбранного типа, по времени начала. */
 @route("/api/admin/bookings")
 @get
-op listAdminBookings(): AdminBooking[];
+op listAdminBookings(
+  /** Необязательный фильтр по типу встречи (включая архивные). */
+  @query eventTypeId?: string,
+): AdminBooking[] | BadRequestProblemResponse;

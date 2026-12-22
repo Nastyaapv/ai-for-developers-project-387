@@ -7,6 +7,7 @@ import {
   Loader,
   Modal,
   NumberInput,
+  Select,
   Stack,
   Table,
   Tabs,
@@ -53,6 +54,7 @@ export function AdminPage() {
   const [archiveProblem, setArchiveProblem] = useState<Problem | null>(null);
 
   const [activeTab, setActiveTab] = useState<string | null>('event-types');
+  const [bookingFilter, setBookingFilter] = useState('all');
   const [bookings, setBookings] = useState<AdminBooking[]>([]);
   const [bookingsLoading, setBookingsLoading] = useState(false);
   const [bookingsError, setBookingsError] = useState<string | null>(null);
@@ -91,7 +93,12 @@ export function AdminPage() {
     if (activeTab !== 'bookings') return;
     let cancelled = false;
 
-    listAdminBookings()
+    const request =
+      bookingFilter === 'all'
+        ? listAdminBookings()
+        : listAdminBookings({ query: { eventTypeId: bookingFilter } });
+
+    request
       .then((result) => {
         if (cancelled) return;
         if (result.error !== undefined) {
@@ -115,7 +122,7 @@ export function AdminPage() {
     return () => {
       cancelled = true;
     };
-  }, [activeTab, bookingsReloadKey]);
+  }, [activeTab, bookingsReloadKey, bookingFilter]);
 
   const reload = () => setReloadKey((key) => key + 1);
   const reloadBookings = () => {
@@ -316,6 +323,23 @@ export function AdminPage() {
 
           <Tabs.Panel value="bookings" pt="md">
             <Stack gap="md">
+              <Select
+                label="Тип встречи"
+                data={[
+                  { value: 'all', label: 'Все типы' },
+                  ...eventTypes.map((item) => ({ value: item.id, label: item.title })),
+                ]}
+                value={bookingFilter}
+                onChange={(value) => {
+                  if (!value || value === bookingFilter) return;
+                  setBookingsLoading(true);
+                  setBookingsError(null);
+                  setBookingFilter(value);
+                }}
+                allowDeselect={false}
+                w={320}
+              />
+
               {bookingsLoading && (
                 <Group gap="sm" role="status">
                   <Loader size="sm" />
@@ -332,7 +356,11 @@ export function AdminPage() {
               )}
 
               {!bookingsLoading && !bookingsError && bookings.length === 0 && (
-                <Text c="dimmed">Предстоящих встреч нет.</Text>
+                <Text c="dimmed">
+                  {bookingFilter === 'all'
+                    ? 'Предстоящих встреч нет.'
+                    : 'По выбранному типу предстоящих встреч нет'}
+                </Text>
               )}
 
               {!bookingsLoading && !bookingsError && bookings.length > 0 && (

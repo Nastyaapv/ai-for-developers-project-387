@@ -372,9 +372,20 @@ func (s *Server) ArchiveEventType(ctx context.Context, request ArchiveEventTypeR
 }
 
 // ListAdminBookings возвращает предстоящие встречи владельца.
-func (s *Server) ListAdminBookings(ctx context.Context, _ ListAdminBookingsRequestObject) (ListAdminBookingsResponseObject, error) {
+func (s *Server) ListAdminBookings(ctx context.Context, request ListAdminBookingsRequestObject) (ListAdminBookingsResponseObject, error) {
+	eventTypeID := request.Params.EventTypeId
+	if eventTypeID != nil {
+		if _, err := s.store.GetEventType(ctx, *eventTypeID); errors.Is(err, ErrNotFound) {
+			return ListAdminBookings400ApplicationProblemPlusJSONResponse(
+				problem(http.StatusBadRequest, "invalid_event_type", "Неизвестный тип встречи", "Указанный тип встречи не существует."),
+			), nil
+		} else if err != nil {
+			return nil, err
+		}
+	}
+
 	from := s.schedule.StartOfDay(s.now())
-	items, err := s.store.ListAdminBookings(ctx, from)
+	items, err := s.store.ListAdminBookings(ctx, from, eventTypeID)
 	if err != nil {
 		return nil, err
 	}

@@ -508,15 +508,22 @@ func (s *Store) GetBooking(ctx context.Context, id string) (Booking, error) {
 }
 
 // ListAdminBookings возвращает встречи с началом не раньше from, по возрастанию start.
-func (s *Store) ListAdminBookings(ctx context.Context, from time.Time) ([]AdminBooking, error) {
-	rows, err := s.db.QueryContext(ctx, `
+// Если eventTypeID задан, возвращаются только встречи этого типа.
+func (s *Store) ListAdminBookings(ctx context.Context, from time.Time, eventTypeID *string) ([]AdminBooking, error) {
+	query := `
 		SELECT b.id, b.event_type_id, b.start_at, b.end_at, b.guest_name, b.guest_email,
 		       b.guest_comment, b.created_at, e.title
 		FROM bookings b
 		JOIN event_types e ON e.id = b.event_type_id
-		WHERE b.start_at >= ?
-		ORDER BY b.start_at ASC, b.id ASC
-	`, formatDBTime(from))
+		WHERE b.start_at >= ?`
+	args := []any{formatDBTime(from)}
+	if eventTypeID != nil {
+		query += ` AND b.event_type_id = ?`
+		args = append(args, *eventTypeID)
+	}
+	query += ` ORDER BY b.start_at ASC, b.id ASC`
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

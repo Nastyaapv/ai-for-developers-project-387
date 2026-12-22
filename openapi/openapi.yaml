@@ -7,8 +7,15 @@ paths:
   /api/admin/bookings:
     get:
       operationId: listAdminBookings
-      description: Предстоящие встречи всех типов, по времени начала.
-      parameters: []
+      description: Предстоящие встречи всех типов или выбранного типа, по времени начала.
+      parameters:
+        - name: eventTypeId
+          in: query
+          required: false
+          description: Необязательный фильтр по типу встречи (включая архивные).
+          schema:
+            type: string
+          explode: false
       responses:
         '200':
           description: The request has succeeded.
@@ -18,6 +25,12 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/AdminBooking'
+        '400':
+          description: The server could not understand the request due to invalid syntax.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/admin/event-types:
     get:
       operationId: listAdminEventTypes
