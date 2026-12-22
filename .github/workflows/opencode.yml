@@ -1,5 +1,7 @@
 name: opencode
 
+run-name: "opencode #${{ github.event.issue.number || github.event.pull_request.number }} comment ${{ github.event.comment.id }}"
+
 on:
   issue_comment:
     types: [created]
@@ -14,6 +16,7 @@ permissions:
   contents: read
   issues: write
   pull-requests: write
+  actions: read
 
 jobs:
   opencode:
@@ -24,45 +27,129 @@ jobs:
        github.event.comment.author_association == 'MEMBER' ||
        github.event.comment.author_association == 'COLLABORATOR')
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
     steps:
       - name: Reject PR from fork
+        id: fork
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ISSUE_NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
           IS_PR: ${{ github.event.issue.pull_request != null || github.event_name == 'pull_request_review_comment' }}
         run: |
+          set -euo pipefail
           if [ "$IS_PR" = "true" ]; then
-            head_repo=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$ISSUE_NUMBER" --jq .head.repo.full_name)
+            if ! head_repo=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$ISSUE_NUMBER" --jq .head.repo.full_name); then
+              echo "infra" > "$RUNNER_TEMP/agent_reason"
+              echo "Failed to determine PR head repository" >&2
+              exit 1
+            fi
             if [ "$head_repo" != "$GITHUB_REPOSITORY" ]; then
+              echo "fork_rejected" > "$RUNNER_TEMP/agent_reason"
               echo "PR from fork ($head_repo) is not allowed to run the agent" >&2
               exit 1
             fi
+          else
+            echo "Not a pull request, branch trust check is not required." >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Checkout
+        id: checkout
+        if: ${{ !cancelled() }}
         uses: actions/checkout@v4
         with:
           token: ${{ secrets.AGENT_GITHUB_TOKEN }}
 
+      - name: Check agent configuration
+        id: config
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          AGENT_GITHUB_TOKEN: ${{ secrets.AGENT_GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${OPENCODE_API_KEY:-}" ]; then
+            echo "infra" > "$RUNNER_TEMP/agent_reason"
+            echo "OPENCODE_API_KEY is not configured" >&2
+            exit 1
+          fi
+          if [ -z "${AGENT_GITHUB_TOKEN:-}" ]; then
+            echo "infra" > "$RUNNER_TEMP/agent_reason"
+            echo "AGENT_GITHUB_TOKEN is not configured" >&2
+            exit 1
+          fi
+
+      - name: Check PR run budget before model call
+        id: budget
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+          IS_PR: ${{ github.event.issue.pull_request != null || github.event_name == 'pull_request_review_comment' }}
+          RUN_LIMIT: "3"
+        run: |
+          set -euo pipefail
+          limit="$RUN_LIMIT"
+          runs_file="$RUNNER_TEMP/runs.json"
+          used=0
+          if [ "$IS_PR" = "true" ]; then
+            prefix="opencode #${ISSUE_NUMBER} "
+            # GITHUB_TOKEN reads Actions history. The agent's token has no Actions write
+            # permission, so run history is a counter the agent cannot rewrite.
+            gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/workflows/opencode.yml/runs?per_page=100" > "$runs_file"
+            used=$(RUNS_JSON_FILE="$runs_file" \
+              CURRENT_RUN_ID="$GITHUB_RUN_ID" \
+              CURRENT_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
+              PREFIX="$prefix" \
+              IS_PR="$IS_PR" \
+              bash scripts/pr-run-budget.sh)
+          else
+            used=$(RUNS_JSON_FILE="" \
+              CURRENT_RUN_ID="$GITHUB_RUN_ID" \
+              CURRENT_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
+              PREFIX="" \
+              IS_PR="$IS_PR" \
+              bash scripts/pr-run-budget.sh)
+          fi
+          echo "limit=$limit" >> "$GITHUB_OUTPUT"
+          echo "used=$used" >> "$GITHUB_OUTPUT"
+          if [ "$IS_PR" = "true" ] && [ "$used" -ge "$limit" ]; then
+            echo "exhausted=true" >> "$GITHUB_OUTPUT"
+            echo "PR #${ISSUE_NUMBER}: budget exhausted (${used}/${limit})" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "exhausted=false" >> "$GITHUB_OUTPUT"
+            if [ "$IS_PR" = "true" ]; then
+              echo "PR #${ISSUE_NUMBER}: admitted attempt $((used + 1))/${limit}" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "Issue #${ISSUE_NUMBER}: PR run budget is not applied to issues" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+
       - name: Setup Node 24
+        id: node
         uses: actions/setup-node@v4
         with:
           node-version: 24
 
       - name: Install OpenCode CLI (pinned)
+        id: opencode_cli
+        if: steps.budget.outputs.exhausted != 'true'
         run: npm install --global @opencode/cli@2.5.1
 
       - name: Verify project skills
+        id: verify_skills
+        if: steps.budget.outputs.exhausted != 'true'
         run: |
           for skill in to-spec to-tickets implement-spec; do
             test -f ".agents/skills/$skill/SKILL.md" || { echo "Missing skill: $skill" >&2; exit 1; }
           done
 
       - name: Install global skills
+        id: global_skills
+        if: steps.budget.outputs.exhausted != 'true'
         run: npx --yes skills@latest add mattpocock/skills --skill '*' --agent opencode --global --yes
 
       - name: Run agent
+        id: agent
+        if: steps.budget.outputs.exhausted != 'true'
+        timeout-minutes: 25
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           AGENT_GITHUB_TOKEN: ${{ secrets.AGENT_GITHUB_TOKEN }}
@@ -72,9 +159,99 @@ jobs:
           ISSUE_NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
           IS_PR: ${{ github.event.issue.pull_request != null || github.event_name == 'pull_request_review_comment' }}
         run: |
+          set -euo pipefail
           git config user.name "opencode-agent"
           git config user.email "opencode-agent@users.noreply.github.com"
           if [ "$IS_PR" = "true" ]; then
-            gh pr checkout "$ISSUE_NUMBER"
+            if ! gh pr checkout "$ISSUE_NUMBER"; then
+              echo "infra" > "$RUNNER_TEMP/agent_reason"
+              echo "Failed to check out PR #${ISSUE_NUMBER}; model was not started" >&2
+              exit 1
+            fi
           fi
-          opencode run --standalone --auto --archived --model opencode/deepseek-v4.1-flash-free "$COMMENT_BODY"
+          set +e
+          timeout --signal=TERM --kill-after=30s 20m \
+            opencode run --standalone --auto --archived --model opencode/deepseek-v4.1-flash-free "$COMMENT_BODY"
+          status=$?
+          set -e
+          if [ "$status" -eq 124 ]; then
+            echo "timeout" > "$RUNNER_TEMP/agent_reason"
+            exit 124
+          fi
+          if [ "$status" -ne 0 ]; then
+            echo "agent_failed" > "$RUNNER_TEMP/agent_reason"
+            exit "$status"
+          fi
+          echo "success" > "$RUNNER_TEMP/agent_reason"
+
+      - name: Publish agent outcome without model
+        if: >-
+          always() && (
+            steps.budget.outputs.exhausted == 'true' ||
+            steps.budget.outcome == 'failure' ||
+            steps.fork.outcome == 'failure' ||
+            steps.config.outcome == 'failure' ||
+            steps.checkout.outcome == 'failure' ||
+            steps.node.outcome == 'failure' ||
+            steps.opencode_cli.outcome == 'failure' ||
+            steps.verify_skills.outcome == 'failure' ||
+            steps.global_skills.outcome == 'failure' ||
+            steps.agent.outcome == 'failure'
+          )
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+          IS_PR: ${{ github.event.issue.pull_request != null || github.event_name == 'pull_request_review_comment' }}
+          EXHAUSTED: ${{ steps.budget.outputs.exhausted }}
+          USED: ${{ steps.budget.outputs.used }}
+          LIMIT: ${{ steps.budget.outputs.limit }}
+          FORK_OUTCOME: ${{ steps.fork.outcome }}
+          BUDGET_OUTCOME: ${{ steps.budget.outcome }}
+          CONFIG_OUTCOME: ${{ steps.config.outcome }}
+          CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
+          NODE_OUTCOME: ${{ steps.node.outcome }}
+          CLI_OUTCOME: ${{ steps.opencode_cli.outcome }}
+          VERIFY_OUTCOME: ${{ steps.verify_skills.outcome }}
+          GLOBAL_SKILLS_OUTCOME: ${{ steps.global_skills.outcome }}
+          AGENT_OUTCOME: ${{ steps.agent.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          reason="infra"
+          if [ -f scripts/agent-outcome-reason.sh ]; then
+            reason=$(bash scripts/agent-outcome-reason.sh)
+          fi
+
+          head_sha="${GITHUB_SHA}"
+          if [ "$IS_PR" = "true" ]; then
+            head_sha=$(gh pr view "$ISSUE_NUMBER" --json headRefOid --jq .headRefOid)
+          fi
+
+          {
+            echo "> *This was generated by the agent workflow.*"
+            echo
+            echo "Запрос агента не выполнен: \`${reason}\`."
+            echo
+            echo "- Статус: **нужен человек**"
+            echo "- Последний SHA: \`${head_sha}\`"
+            echo "- Логи: ${RUN_URL}"
+            if [ "$reason" = "limit_exhausted" ]; then
+              echo "- Причина: исчерпан предел ${LIMIT} запусков агента на этот PR (учтено попыток: ${USED}, включая отмены, тайм-ауты и повторы через Re-run). Модель не вызывалась."
+            elif [ "$reason" = "timeout" ]; then
+              echo "- Причина: агент превысил тайм-аут 20 минут; модель остановлена, результат не опубликован."
+            elif [ "$reason" = "fork_rejected" ]; then
+              echo "- Причина: PR из fork запрещён: агент запускается только для веток этого репозитория."
+            elif [ "$reason" = "infra" ]; then
+              echo "- Причина: сбой проверки бюджета, подготовки инструмента или отсутствие ключа/токена модели."
+            else
+              echo "- Причина: ошибка агента; подробности в логах запуска."
+            fi
+          } > "$RUNNER_TEMP/agent-outcome.md"
+
+          if [ "$IS_PR" = "true" ]; then
+            gh pr comment "$ISSUE_NUMBER" --body-file "$RUNNER_TEMP/agent-outcome.md"
+          else
+            gh issue comment "$ISSUE_NUMBER" --body-file "$RUNNER_TEMP/agent-outcome.md"
+          fi
+          echo "Published outcome: ${reason} for ${head_sha}" >> "$GITHUB_STEP_SUMMARY"

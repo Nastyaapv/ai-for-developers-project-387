@@ -95,11 +95,14 @@ opencode mcp list
 mise run check
 ```
 
-Команда запускает проверку расхождения с контрактом, линтеры, проверку типов, `go test`, Vitest, сборку, мутационную проверку правила пересечения и браузерный E2E на реальных backend и frontend с временной SQLite. Ту же команду запускает GitHub Actions на push и pull request (`.github/workflows/check.yml`).
+Команда запускает проверку расхождения с контрактом, линтеры, проверку типов, `go test`, Vitest, тесты логики workflow (`test:workflow`), сборку, мутационную проверку правила пересечения и браузерный E2E на реальных backend и frontend с временной SQLite. Ту же команду запускает GitHub Actions на push и pull request (`.github/workflows/check.yml`).
+
+Для pull request воркфлоу `check.yml` явно проверяет `github.event.pull_request.head.sha`, а не временный merge-коммит, записывает фактический `git rev-parse HEAD` и результат проверки в `verification/result.txt`. Playwright всегда пишет trace (`trace: 'on'`), поэтому успешный браузерный прогон тоже оставляет артефакт `browser-verification-<sha>` с trace, SHA и результатом. Перед мержем человек сверяет SHA из артефакта с текущим head PR.
 
 Отдельные задачи:
 
 - `mise run test:e2e` — браузерный сценарий Playwright: владелец создаёт тип встречи, гость выбирает день и слот, подтверждает бронь, владелец видит встречу в списке. Поднимает backend и frontend на отдельных портах с временной базой.
+- `mise run test:workflow` — bash-тесты без сети на реальные `scripts/pr-run-budget.sh` и `scripts/agent-outcome-reason.sh`: подсчёт бюджета (завершённые попытки, `skipped`, `queued`/`in_progress`, отмены/тайм-ауты, текущий `run_attempt`, re-run, issue), причины отказа (`limit_exhausted`, `fork_rejected`, `timeout`, `infra`, `agent_failed`) и структурные права job `review`/`publish` в `.github/workflows/auto-review.yml`.
 - `mise run mutation:booking` — временно ломает правило пересечения интервалов, запускает тест конфликта и требует его падения, затем восстанавливает код.
 - `mise run lint`, `mise run test`, `mise run typecheck`, `mise run build`.
 
@@ -107,17 +110,48 @@ mise run check
 
 ## Агент OpenCode в GitHub
 
-Файл: `.github/workflows/opencode.yml`.
+Файл: `.github/workflows/opencode.yml`. События комментариев обрабатываются отдельно от событий изменения pull request: этот воркфлоу отвечает только на команды человека в обсуждениях.
 
-- **Событие:** `issue_comment` и `pull_request_review_comment`, только `types: [created]`.
+- **Событие:** `issue_comment` и `pull_request_review_comment`, только `types: [created]`. Общий комментарий в PR и комментарий к строке diff приходят разными событиями; для построчного комментария агент получает файл, строку и diff из позиции комментария.
 - **Команды:** `/opencode` и `/oc` в тексте комментария. Например: `/oc explain this issue`.
-- **Кто может вызвать:** только авторы с ролью OWNER, MEMBER или COLLABORATOR. Комментарии ботов игнорируются. PR из fork отклоняется до запуска агента.
+- **Кто может вызвать:** только авторы с ролью OWNER, MEMBER или COLLABORATOR. Комментарии ботов игнорируются. PR из fork отклоняется до запуска агента, проверь что head PR — ветка этого репозитория.
 - **Модель:** `opencode/deepseek-v4.1-flash-free`. OpenCode CLI ставится на раннере в закреплённой версии после `actions/setup-node` (Node 24).
-- **Назначение:** отвечает на команды и вносит правки в ветку PR.
+- **Назначение:** отвечает на команды человека и вносит правки в ветку PR. Авторевью и CI сами правки не запускают — между замечанием и исправлением есть команда человека `/oc`.
+- **Предел запусков на PR:** `RUN_LIMIT = 3`. До вызова модели шаг `Check PR run budget before model call` читает историю запусков `opencode.yml` через `gh api` с `GITHUB_TOKEN` (право `actions: read`) и передаёт JSON в `scripts/pr-run-budget.sh`. Для текущего запуска учитывается `run_attempt - 1` (предыдущие попытки), а для остальных — только завершённые запуски (`.status == "completed"`) с `.conclusion != "skipped"`: их `run_attempt` включает отмены, тайм-ауты и повторы через Re-run. Другие queued/in_progress запуски лимит не расходуют. Токен агента не имеет права писать в Actions, поэтому счётчик нельзя переписать комментарием или изменением файла. Когда попытки исчерпаны, шаг публикует комментарий с причиной `limit_exhausted`, последним SHA, ссылкой на логи и статусом «нужен человек», а установка CLI/скиллов и вызов модели пропускаются. Неопределённую причину проверяют по логам; следующее действие выбирает человек.
+- **Итог без модели:** отдельный шаг `Publish agent outcome without model` срабатывает после остановки агента, сбоя шага бюджета или отклонения PR из fork и выбирает причину через `scripts/agent-outcome-reason.sh`: `limit_exhausted`, `timeout` (файл `agent_reason` содержит `timeout`), `fork_rejected` (PR из fork запрещён, агент работает только с ветками этого репозитория), `infra` (сбой бюджета, конфигурации, checkout, Node, CLI, проверки/установки скиллов, отсутствие ключа или падение шага агента без явной причины) или `agent_failed` (только если `agent_reason` явно содержит `agent_failed`). Затем он публикует последний SHA, ссылку на логи и статус «нужен человек». Логика бюджета и выбора причины покрыта `mise run test:workflow`.
 - **Результаты:** ответ появляется комментарием в issue или PR. Прогон виден во вкладке Actions, задание `opencode`.
-- **Ограничения:** `timeout-minutes: 30`, одна параллельная задача на номер issue или PR.
-- **Секреты:** `OPENCODE_API_KEY` (ключ модели), `AGENT_GITHUB_TOKEN` (fine-grained PAT с правами Contents и Pull requests только для этого репозитория).
+- **Ограничения:** тайм-аут вызова агента 20 минут, запас у задания 35 минут, одна параллельная задача на номер issue или PR.
+- **Права:** `contents: read`, `issues: write`, `pull-requests: write`, `actions: read`.
+- **Секреты:** `OPENCODE_API_KEY` (ключ модели), `AGENT_GITHUB_TOKEN` (fine-grained PAT с правами Contents и Pull requests только для этого репозитория). Ветку и PR агент отправляет этим токеном, чтобы CI и авторевью стартовали на его PR.
 - **Скиллы:** проектные скиллы из `.agents/skills/` доступны после checkout; глобальный набор `mattpocock/skills` дополнительно ставится на раннере в `~/.agents/skills`. Настройки трекера лежат в `docs/agents/`.
+
+## Авторевью pull request
+
+Файл: `.github/workflows/auto-review.yml`.
+
+- **Событие:** `pull_request` типы `opened`, `synchronize`, `reopened`, `ready_for_review`. Обработка изменения PR отделена от событий комментариев. На каждый новый push в PR запускается новое ревью; `concurrency` с `cancel-in-progress: true` отменяет устаревшее ревью того же PR.
+- **Кто получает ревью:** только нечерновые PR из ветки этого же репозитория от OWNER, MEMBER или COLLABORATOR. PR, созданный агентом от имени владельца, проходит этот фильтр: тип автора `Bot` не отфильтровывается. PR из недоверенных fork пропускается и не получает секрет модели; `pull_request_target` с запуском кода из PR не используется.
+- **Критерии:** `REVIEW.md` с правилами календаря и API, а также исходное обращение, спецификация, тикеты, согласование человеком и результаты CI из описания PR. Ревьюер проверяет основной, негативный и соседний сценарии, контрактную цепочку TypeSpec и обоснованность риска/отката.
+- **Два job:** `review` запускает OpenCode и сохраняет текст ревью артефактом `review-body` через `upload-artifact`; `publish` с `needs: review` скачивает артефакт и публикует комментарий через `gh pr comment` с `GITHUB_TOKEN`. Пока ревью не завершилось успешно, публикация не запускается.
+- **Права агента:** job `review` получает только read-only права: `contents: read`, `issues: read`, `actions: read`, `checks: read`, `statuses: read`, `pull-requests: read`. Поэтому агент ревью работает с read-only токеном и физически не может комментировать PR или менять код. Дополнительно `OPENCODE_CONFIG_CONTENT` запрещает `edit` и почти все команды оболочки; разрешены только `gh pr view`, `gh pr diff`, `gh pr checks`, `gh issue view`, `gh run view`, чтение комментариев и ревью через `gh api`, а также `git diff`, `git log`, `git show`, `git status`. Для `gh api` запрещены методы и запись (`-X`, `--method`, `--method=`, `-X *`, `-f`, `-F`, `--field`, `--raw-field`, `--input` и их варианты). Команды без конвейеров — OpenCode проверяет составные команды по частям; основная гарантия защиты — read-only токен job `review`.
+- **Публикация:** агент не публикует комментарий сам и не меняет код; он печатает текст ревью в `review-body.md`. Job `publish` с правами `pull-requests: write` и `actions: read` скачивает артефакт и публикует его командой `gh pr comment` с `GITHUB_TOKEN`. В комментарии указаны проверенный head SHA и ссылка на логи.
+- **Права job:** `review` — `contents: read`, `issues: read`, `actions: read`, `checks: read`, `statuses: read`, `pull-requests: read`; `publish` — `pull-requests: write` (комментарий PR) и `actions: read` (скачивание артефакта).
+- **Тайм-аут:** у job `review` `timeout-minutes: 20`, у шага ревью 15 минут; у job `publish` 10 минут. Модель может тратить на ревью несколько минут.
+
+## Шаблон PR, риск и откат
+
+Файл: `.github/pull_request_template.md`. В PR заполняются:
+
+- связанные issues: исходное обращение, спецификация, тикеты, ссылка на согласование человеком, `Closes #N` для закрываемых задач;
+- проверки: команды, ссылки на прогоны CI, проверенный SHA и браузерный артефакт;
+- риск: какое поведение может сломаться, кого это затронет и почему глубина проверки достаточна (число строк риск не определяет);
+- откат: как отменить изменение в Git и чем проверить восстановление поведения; если затронуты данные — достаточно ли отмены кода.
+
+## Защита основной ветки и release-please
+
+Для `main` включён обязательный успешный статус `check` и актуальность ветки (`strict: true`) в правиле branch protection: PR должен быть проверен на актуальном состоянии `main`. Если `main` изменилась после зелёного запуска, статус `check` устарел — перед мержем нужно обновить ветку PR (merge/rebase из `main`) или перезапустить проверки. Мерж выполняется человеком после успешных проверок.
+
+В Settings → Actions → General → Workflow permissions включён флаг **Allow GitHub Actions to create and approve pull requests** — без него release-please с `GITHUB_TOKEN` создаёт ветку, но падает на создании PR. Решение о мерже release-PR остаётся за человеком. Если release-please упал из-за настройки, после её изменения неуспешный запуск повторяют.
 
 ## Автотриаж новых обращений
 

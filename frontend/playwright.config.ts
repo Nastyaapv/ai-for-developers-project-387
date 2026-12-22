@@ -24,7 +24,8 @@ export default defineConfig({
   outputDir: './test-results',
   use: {
     baseURL: frontendUrl,
-    trace: 'retain-on-failure',
+    // Always record a trace so a successful browser verification also leaves evidence in CI.
+    trace: 'on',
     screenshot: 'only-on-failure',
     video: 'retain-on-failure',
   },
