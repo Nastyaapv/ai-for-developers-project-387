@@ -61,6 +61,7 @@ const adminBookings: AdminBooking[] = [
 ];
 
 beforeEach(() => {
+  Element.prototype.scrollIntoView = vi.fn();
   vi.mocked(listAdminEventTypes).mockResolvedValue({
     data: [activeType, archivedType],
     error: undefined,
@@ -238,5 +239,147 @@ describe('админка: встречи', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Повторить' }));
     expect(await screen.findByText('Иван')).toBeInTheDocument();
+  });
+
+  it('по умолчанию выбирает все типы, показывает архивные и фильтрует список', async () => {
+    vi.mocked(listAdminBookings).mockImplementation((options) => {
+      const eventTypeId = options?.query?.eventTypeId;
+      const data = eventTypeId
+        ? adminBookings.filter((item) => item.eventTypeId === eventTypeId)
+        : adminBookings;
+      return Promise.resolve({
+        data,
+        error: undefined,
+        response: new Response(),
+      }) as never;
+    });
+    renderPage();
+    await screen.findByText('Знакомство');
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Встречи' }));
+    expect(await screen.findByText('Иван')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('Все типы')).toBeInTheDocument();
+    expect(listAdminBookings).toHaveBeenCalledWith();
+
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Тип встречи' }));
+    expect(
+      await screen.findByRole('option', { name: 'Все типы', hidden: true }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Старый формат', hidden: true })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('option', { name: 'Старый формат', hidden: true }));
+
+    await waitFor(() => {
+      expect(listAdminBookings).toHaveBeenCalledWith({ query: { eventTypeId: 'archived-1' } });
+    });
+    expect(await screen.findByText('Мария')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByText('Иван')).not.toBeInTheDocument();
+    });
+
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Тип встречи' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'Все типы', hidden: true }));
+    expect(await screen.findByText('Иван')).toBeInTheDocument();
+    expect(screen.getByText('Мария')).toBeInTheDocument();
+  });
+
+  it('показывает отдельное сообщение для пустого результата выбранного типа', async () => {
+    vi.mocked(listAdminBookings).mockImplementation((options) => {
+      const data = options?.query?.eventTypeId ? [] : adminBookings;
+      return Promise.resolve({
+        data,
+        error: undefined,
+        response: new Response(),
+      }) as never;
+    });
+    renderPage();
+    await screen.findByText('Знакомство');
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Встречи' }));
+    expect(await screen.findByText('Иван')).toBeInTheDocument();
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Тип встречи' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'Старый формат', hidden: true }));
+
+    expect(
+      await screen.findByText('По выбранному типу предстоящих встреч нет'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Предстоящих встреч нет.')).not.toBeInTheDocument();
+  });
+
+  it('повторяет запрос с выбранным фильтром после ошибки', async () => {
+    let attempts = 0;
+    vi.mocked(listAdminBookings).mockImplementation((options) => {
+      if (options?.query?.eventTypeId) {
+        attempts += 1;
+        if (attempts === 1) {
+          return Promise.reject(new Error('network')) as never;
+        }
+        return Promise.resolve({
+          data: [adminBookings[1]],
+          error: undefined,
+          response: new Response(),
+        }) as never;
+      }
+      return Promise.resolve({
+        data: adminBookings,
+        error: undefined,
+        response: new Response(),
+      }) as never;
+    });
+    renderPage();
+    await screen.findByText('Знакомство');
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Встречи' }));
+    expect(await screen.findByText('Иван')).toBeInTheDocument();
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Тип встречи' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'Старый формат', hidden: true }));
+    expect(await screen.findByText('Не удалось загрузить встречи')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить' }));
+    expect(await screen.findByText('Мария')).toBeInTheDocument();
+    expect(listAdminBookings).toHaveBeenLastCalledWith({ query: { eventTypeId: 'archived-1' } });
+  });
+
+  it('не перезаписывает актуальный список устаревшим ответом', async () => {
+    let resolveAll: (value: unknown) => void = () => {};
+    let resolveArchived: (value: unknown) => void = () => {};
+    const allPromise = new Promise<unknown>((resolve) => {
+      resolveAll = resolve;
+    });
+    const archivedPromise = new Promise<unknown>((resolve) => {
+      resolveArchived = resolve;
+    });
+    vi.mocked(listAdminBookings).mockImplementation((options) => {
+      const promise = options?.query?.eventTypeId ? archivedPromise : allPromise;
+      return promise as never;
+    });
+    renderPage();
+    await screen.findByText('Знакомство');
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Встречи' }));
+    await waitFor(() => {
+      expect(listAdminBookings).toHaveBeenCalledTimes(1);
+    });
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Тип встречи' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'Старый формат', hidden: true }));
+    await waitFor(() => {
+      expect(listAdminBookings).toHaveBeenCalledWith({ query: { eventTypeId: 'archived-1' } });
+    });
+
+    resolveArchived({
+      data: [adminBookings[1]],
+      error: undefined,
+      response: new Response(),
+    });
+    expect(await screen.findByText('Мария')).toBeInTheDocument();
+
+    resolveAll({
+      data: adminBookings,
+      error: undefined,
+      response: new Response(),
+    });
+    await waitFor(() => {
+      expect(screen.queryByText('Иван')).not.toBeInTheDocument();
+    });
+    expect(screen.getByText('Мария')).toBeInTheDocument();
   });
 });
