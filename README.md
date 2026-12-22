@@ -105,6 +105,20 @@ mise run check
 
 `mise run setup` также устанавливает Chromium для Playwright.
 
+## Агент OpenCode в GitHub
+
+Файл: `.github/workflows/opencode.yml`.
+
+- **Событие:** `issue_comment` и `pull_request_review_comment`, только `types: [created]`.
+- **Команды:** `/opencode` и `/oc` в тексте комментария. Например: `/oc explain this issue`.
+- **Кто может вызвать:** только авторы с ролью OWNER, MEMBER или COLLABORATOR. Комментарии ботов игнорируются. PR из fork отклоняется до запуска агента.
+- **Модель:** `opencode/deepseek-v4.1-flash`. OpenCode CLI ставится на раннере в закреплённой версии после `actions/setup-node` (Node 24).
+- **Назначение:** отвечает на команды и вносит правки в ветку PR.
+- **Результаты:** ответ появляется комментарием в issue или PR. Прогон виден во вкладке Actions, задание `opencode`.
+- **Ограничения:** `timeout-minutes: 30`, одна параллельная задача на номер issue или PR.
+- **Секреты:** `OPENCODE_API_KEY` (ключ модели), `AGENT_GITHUB_TOKEN` (fine-grained PAT с правами Contents и Pull requests только для этого репозитория).
+- **Скиллы:** проектные скиллы из `.agents/skills/` доступны после checkout; глобальный набор `mattpocock/skills` дополнительно ставится на раннере в `~/.agents/skills`. Настройки трекера лежат в `docs/agents/`.
+
 ## Устройство проекта
 
 ```

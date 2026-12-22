@@ -1,0 +1,80 @@
+name: opencode
+
+on:
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+
+concurrency:
+  group: opencode-${{ github.event.issue.number || github.event.pull_request.number }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  opencode:
+    if: >-
+      github.event.comment.user.type != 'Bot' &&
+      (contains(github.event.comment.body, '/opencode') || contains(github.event.comment.body, '/oc')) &&
+      (github.event.comment.author_association == 'OWNER' ||
+       github.event.comment.author_association == 'MEMBER' ||
+       github.event.comment.author_association == 'COLLABORATOR')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Reject PR from fork
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+          IS_PR: ${{ github.event.issue.pull_request != null || github.event_name == 'pull_request_review_comment' }}
+        run: |
+          if [ "$IS_PR" = "true" ]; then
+            head_repo=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$ISSUE_NUMBER" --jq .head.repo.full_name)
+            if [ "$head_repo" != "$GITHUB_REPOSITORY" ]; then
+              echo "PR from fork ($head_repo) is not allowed to run the agent" >&2
+              exit 1
+            fi
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.AGENT_GITHUB_TOKEN }}
+
+      - name: Setup Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install OpenCode CLI (pinned)
+        run: npm install --global @opencode/cli@2.5.1
+
+      - name: Verify project skills
+        run: |
+          for skill in to-spec to-tickets implement-spec; do
+            test -f ".agents/skills/$skill/SKILL.md" || { echo "Missing skill: $skill" >&2; exit 1; }
+          done
+
+      - name: Install global skills
+        run: npx --yes skills@latest add mattpocock/skills --skill '*' --agent opencode --global --yes
+
+      - name: Run agent
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AGENT_GITHUB_TOKEN: ${{ secrets.AGENT_GITHUB_TOKEN }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          OPENCODE_CONFIG_CONTENT: '{"permissions":[{"action":"question","resource":"*","effect":"deny"}]}'
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          ISSUE_NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+          IS_PR: ${{ github.event.issue.pull_request != null || github.event_name == 'pull_request_review_comment' }}
+        run: |
+          git config user.name "opencode-agent"
+          git config user.email "opencode-agent@users.noreply.github.com"
+          if [ "$IS_PR" = "true" ]; then
+            gh pr checkout "$ISSUE_NUMBER"
+          fi
+          opencode run --standalone --auto --archived --model opencode/deepseek-v4.1-flash "$COMMENT_BODY"

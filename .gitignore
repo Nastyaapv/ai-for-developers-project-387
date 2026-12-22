@@ -11,3 +11,4 @@ coverage/
 *.pem
 frontend/test-results/
 frontend/playwright-report/
+.worktrees/
