@@ -763,6 +763,104 @@ func TestListAdminBookingsFiltersTodayAndFutureSorted(t *testing.T) {
 	}
 }
 
+func TestListAdminBookingsFilterByEventType(t *testing.T) {
+	now := time.Date(2026, 12, 14, 8, 0, 0, 0, calendar.MoscowLocation)
+	server := mustOpen(t, filepath.Join(t.TempDir(), "calendar.db"), WithClock(func() time.Time { return now }))
+	handler := server.Handler()
+	type15 := findEventTypeByDuration(t, handler, 15)
+	type30 := findEventTypeByDuration(t, handler, 30)
+
+	create := func(eventTypeID, start, name, email string) {
+		t.Helper()
+		rec := doJSON(t, handler, http.MethodPost, "/api/bookings", map[string]any{
+			"eventTypeId": eventTypeID,
+			"start":       start,
+			"guestName":   name,
+			"guestEmail":  email,
+		})
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create booking at %s status = %d: %s", start, rec.Code, rec.Body.String())
+		}
+	}
+	create(type15.Id, "2026-12-15T09:00:00+03:00", "Пятнадцать утро", "b15@example.com")
+	create(type30.Id, "2026-12-15T10:00:00+03:00", "Тридцать день", "b30@example.com")
+	create(type15.Id, "2026-12-15T11:00:00+03:00", "Пятнадцать день", "c15@example.com")
+	if rec := doJSON(t, handler, http.MethodDelete, "/api/admin/event-types/"+type30.Id, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("archive status = %d", rec.Code)
+	}
+
+	fetch := func(path string) []AdminBooking {
+		t.Helper()
+		rec := doJSON(t, handler, http.MethodGet, path, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s status = %d: %s", path, rec.Code, rec.Body.String())
+		}
+		var result []AdminBooking
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
+		}
+		return result
+	}
+	names := func(items []AdminBooking) []string {
+		result := make([]string, 0, len(items))
+		for _, item := range items {
+			result = append(result, item.GuestName)
+		}
+		return result
+	}
+	equal := func(got, want []string) bool {
+		if len(got) != len(want) {
+			return false
+		}
+		for i := range got {
+			if got[i] != want[i] {
+				return false
+			}
+		}
+		return true
+	}
+
+	all := fetch("/api/admin/bookings")
+	if got, want := names(all), []string{"Пятнадцать утро", "Тридцать день", "Пятнадцать день"}; !equal(got, want) {
+		t.Fatalf("all bookings = %v, want %v", got, want)
+	}
+	activeFiltered := fetch("/api/admin/bookings?eventTypeId=" + type15.Id)
+	if got, want := names(activeFiltered), []string{"Пятнадцать утро", "Пятнадцать день"}; !equal(got, want) {
+		t.Fatalf("active filtered bookings = %v, want %v", got, want)
+	}
+	for _, item := range activeFiltered {
+		if item.EventTypeId != type15.Id || item.EventTypeTitle != type15.Title {
+			t.Fatalf("active filter leaked another type: %+v", item)
+		}
+	}
+	archivedFiltered := fetch("/api/admin/bookings?eventTypeId=" + type30.Id)
+	if got, want := names(archivedFiltered), []string{"Тридцать день"}; !equal(got, want) {
+		t.Fatalf("archived filtered bookings = %v, want %v", got, want)
+	}
+	if archivedFiltered[0].EventTypeId != type30.Id || archivedFiltered[0].EventTypeTitle != type30.Title {
+		t.Fatalf("archived filter returned wrong booking: %+v", archivedFiltered[0])
+	}
+
+	unknownRec := doJSON(t, handler, http.MethodGet, "/api/admin/bookings?eventTypeId=missing", nil)
+	if unknownRec.Code != http.StatusBadRequest {
+		t.Fatalf("unknown filter status = %d, want 400: %s", unknownRec.Code, unknownRec.Body.String())
+	}
+	if p := decodeProblem(t, unknownRec); p.Type != "invalid_event_type" {
+		t.Fatalf("problem type = %q, want invalid_event_type", p.Type)
+	}
+	if strings.HasPrefix(strings.TrimSpace(unknownRec.Body.String()), "[") {
+		t.Fatalf("unknown filter must not return booking list: %s", unknownRec.Body.String())
+	}
+
+	emptyRec := doJSON(t, handler, http.MethodGet, "/api/admin/bookings?eventTypeId=", nil)
+	if emptyRec.Code != http.StatusBadRequest {
+		t.Fatalf("empty filter status = %d, want 400", emptyRec.Code)
+	}
+	if p := decodeProblem(t, emptyRec); p.Type != "invalid_event_type" {
+		t.Fatalf("empty filter problem type = %q, want invalid_event_type", p.Type)
+	}
+}
+
 func TestSeedIsIdempotentAndPreservesArchived(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "calendar.db")
 	first := mustOpen(t, path)

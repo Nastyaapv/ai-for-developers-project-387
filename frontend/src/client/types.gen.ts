@@ -122,9 +122,23 @@ export type UpdateEventTypeRequest = {
 export type ListAdminBookingsData = {
     body?: never;
     path?: never;
-    query?: never;
+    query?: {
+        /**
+         * Необязательный фильтр по типу встречи (включая архивные).
+         */
+        eventTypeId?: string;
+    };
     url: '/api/admin/bookings';
 };
+
+export type ListAdminBookingsErrors = {
+    /**
+     * The server could not understand the request due to invalid syntax.
+     */
+    400: Problem;
+};
+
+export type ListAdminBookingsError = ListAdminBookingsErrors[keyof ListAdminBookingsErrors];
 
 export type ListAdminBookingsResponses = {
     /**

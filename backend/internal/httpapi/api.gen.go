@@ -8,6 +8,7 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -126,6 +127,12 @@ type UpdateEventTypeRequest struct {
 	Title           *string `json:"title,omitempty"`
 }
 
+// ListAdminBookingsParams defines parameters for ListAdminBookings.
+type ListAdminBookingsParams struct {
+	// EventTypeId Необязательный фильтр по типу встречи (включая архивные).
+	EventTypeId *string `form:"eventTypeId,omitempty" json:"eventTypeId,omitempty"`
+}
+
 // CreateEventTypeJSONRequestBody defines body for CreateEventType for application/json ContentType.
 type CreateEventTypeJSONRequestBody = CreateEventTypeRequest
 
@@ -139,7 +146,7 @@ type CreateBookingJSONRequestBody = CreateBookingRequest
 type ServerInterface interface {
 
 	// (GET /api/admin/bookings)
-	ListAdminBookings(w http.ResponseWriter, r *http.Request)
+	ListAdminBookings(w http.ResponseWriter, r *http.Request, params ListAdminBookingsParams)
 
 	// (GET /api/admin/event-types)
 	ListAdminEventTypes(w http.ResponseWriter, r *http.Request)
@@ -181,8 +188,27 @@ type MiddlewareFunc func(http.Handler) http.Handler
 // ListAdminBookings operation middleware
 func (siw *ServerInterfaceWrapper) ListAdminBookings(w http.ResponseWriter, r *http.Request) {
 
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListAdminBookingsParams
+
+	// ------------- Optional query parameter "eventTypeId" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", false, false, "eventTypeId", r.URL.Query(), &params.EventTypeId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "eventTypeId"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "eventTypeId", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.ListAdminBookings(w, r)
+		siw.Handler.ListAdminBookings(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -501,6 +527,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 }
 
 type ListAdminBookingsRequestObject struct {
+	Params ListAdminBookingsParams
 }
 
 type ListAdminBookingsResponseObject interface {
@@ -517,6 +544,20 @@ func (response ListAdminBookings200JSONResponse) VisitListAdminBookingsResponse(
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAdminBookings400ApplicationProblemPlusJSONResponse Problem
+
+func (response ListAdminBookings400ApplicationProblemPlusJSONResponse) VisitListAdminBookingsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -942,8 +983,10 @@ type strictHandler struct {
 }
 
 // ListAdminBookings operation middleware
-func (sh *strictHandler) ListAdminBookings(w http.ResponseWriter, r *http.Request) {
+func (sh *strictHandler) ListAdminBookings(w http.ResponseWriter, r *http.Request, params ListAdminBookingsParams) {
 	var request ListAdminBookingsRequestObject
+
+	request.Params = params
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
 		return sh.ssi.ListAdminBookings(ctx, request.(ListAdminBookingsRequestObject))

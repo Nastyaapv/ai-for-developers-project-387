@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { ArchiveEventTypeData, ArchiveEventTypeErrors, ArchiveEventTypeResponses, CreateBookingData, CreateBookingErrors, CreateBookingResponses, CreateEventTypeData, CreateEventTypeErrors, CreateEventTypeResponses, GetBookingData, GetBookingErrors, GetBookingResponses, GetHealthData, GetHealthResponses, ListAdminBookingsData, ListAdminBookingsResponses, ListAdminEventTypesData, ListAdminEventTypesResponses, ListEventTypesData, ListEventTypeSlotsData, ListEventTypeSlotsErrors, ListEventTypeSlotsResponses, ListEventTypesResponses, UpdateEventTypeData, UpdateEventTypeErrors, UpdateEventTypeResponses } from './types.gen';
+import type { ArchiveEventTypeData, ArchiveEventTypeErrors, ArchiveEventTypeResponses, CreateBookingData, CreateBookingErrors, CreateBookingResponses, CreateEventTypeData, CreateEventTypeErrors, CreateEventTypeResponses, GetBookingData, GetBookingErrors, GetBookingResponses, GetHealthData, GetHealthResponses, ListAdminBookingsData, ListAdminBookingsErrors, ListAdminBookingsResponses, ListAdminEventTypesData, ListAdminEventTypesResponses, ListEventTypesData, ListEventTypeSlotsData, ListEventTypeSlotsErrors, ListEventTypeSlotsResponses, ListEventTypesResponses, UpdateEventTypeData, UpdateEventTypeErrors, UpdateEventTypeResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -19,9 +19,9 @@ export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends 
 };
 
 /**
- * Предстоящие встречи всех типов, по времени начала.
+ * Предстоящие встречи всех типов или выбранного типа, по времени начала.
  */
-export const listAdminBookings = <ThrowOnError extends boolean = false>(options?: Options<ListAdminBookingsData, ThrowOnError>): RequestResult<ListAdminBookingsResponses, unknown, ThrowOnError> => (options?.client ?? client).get<ListAdminBookingsResponses, unknown, ThrowOnError>({ url: '/api/admin/bookings', ...options });
+export const listAdminBookings = <ThrowOnError extends boolean = false>(options?: Options<ListAdminBookingsData, ThrowOnError>): RequestResult<ListAdminBookingsResponses, ListAdminBookingsErrors, ThrowOnError> => (options?.client ?? client).get<ListAdminBookingsResponses, ListAdminBookingsErrors, ThrowOnError>({ url: '/api/admin/bookings', ...options });
 
 /**
  * Все типы встреч, включая архивные.
