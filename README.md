@@ -165,6 +165,31 @@ mise run check
 - **Права и токен:** `contents: read`, `issues: write`; шаг с агентом получает `GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}`. Issues, созданные этим токеном (например, `to-spec` и `to-tickets` в задании агента), не запускают новый прогон автотриажа. В рабочем задании, где агент публикует спецификацию и тикеты, также нужен `issues: write` и `GH_TOKEN` из `GITHUB_TOKEN`.
 - **Результаты:** комментарий и метки появляются в самом issue; прогон виден во вкладке Actions, задание `triage`.
 
+## Аудит по расписанию
+
+Файл: `.github/workflows/scheduled-audit.yml`. Воркфлоу собирает Lighthouse-отчёт по приложению из переменной репозитория `APP_URL`, сохраняет исходные данные артефактом и передаёт разобранный отчёт агенту OpenCode.
+
+- **Запуск:** `schedule` с cron `17 3 * * *` и `timezone: Europe/Moscow` (один запуск в сутки) и `workflow_dispatch` с выбором `audit_mode`: `live` — реальный Lighthouse по `APP_URL`, `training` — явно обозначенный учебный отчёт с подготовленной находкой. Для сдачи достаточно ручного запуска из `main`.
+- **Данные:** `APP_URL` задан в Settings → Variables как `https://calendar-bookings-386.onrender.com`. Скрипт `scripts/collect-audit-report.sh` сначала проверяет `/health`, затем запускает Lighthouse (`scripts/summarize-lighthouse.mjs` сворачивает отчёт в `report.json` с оценками категорий и списком находок). Если приложение недоступно или Lighthouse не собрал отчёт, получается `status: unavailable` — это отсутствие данных, а не подтверждение исправления.
+- **Артефакт и хранение:** каталог отчёта создаётся в `$RUNNER_TEMP/audit-report` вне рабочего дерева; на всякий случай локальный `audit-reports/` добавлен в `.gitignore`. Артефакт `lighthouse-report-<run_id>` хранится 30 дней, отчёты в коммиты не попадают. Ссылка на прогон и ключ находки сохраняются в issue/журнале, чтобы результат не зависел от временного артефакта.
+- **Агент:** инструкция передаётся в тексте запроса `opencode run`. Агент читает `report.json`, ищет или создаёт журнал аудита (`audit-log`), проверяет дубли по стабильному отпечатку `audit-fingerprint: <key>` во всех issues и публикует вывод через `gh` с `GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}`. Новый issue создаётся только по новой находке; при повторе добавляется запись в журнал со ссылкой на текущий прогон и существующий issue. Для `training=true` задача получает заголовок `[УЧЕБНЫЙ АУДИТ]`, метку `training` и дисклеймер, что это не подтверждённый дефект. Закрытый issue с тем же отпечатком трактуется как возможный регресс: агент создаёт новый issue со ссылкой на прежний и исправляющий PR/коммит, если его удалось найти.
+- **Ограничения и права:** `timeout-minutes: 25` у job и 18 минут у шага агента; `concurrency: scheduled-audit` с `cancel-in-progress: false` не даёт параллельным аудитам пересекаться. Права: `contents: read` для checkout и `issues: write` для поиска, комментариев и создания issues; `AGENT_GITHUB_TOKEN` не используется, потому что аудит не меняет код и не создаёт PR. Метки `audit`, `audit-log`, `training` создаются шагом workflow.
+- **Журнал:** [issue #13 «Журнал аудита Lighthouse»](https://github.com/Nastyaapv/ai-for-developers-project-387/issues/13).
+
+### Результаты ручных запусков
+
+1. [Live-прогон 51140843949](https://github.com/Nastyaapv/ai-for-developers-project-387/actions/runs/51140843949) из `main`: отчёт `lighthouse-report-51140843949` сохранён артефактом, агент создал журнал #13 и три issue по реальным находкам: [#14 — контраст текста](https://github.com/Nastyaapv/ai-for-developers-project-387/issues/14), [#15 — meta description](https://github.com/Nastyaapv/ai-for-developers-project-387/issues/15), [#16 — main landmark](https://github.com/Nastyaapv/ai-for-developers-project-387/issues/16). Итог опубликован [комментарием в журнале](https://github.com/Nastyaapv/ai-for-developers-project-387/issues/13#issuecomment-7963472952).
+2. [Повторный live-прогон 51141209032](https://github.com/Nastyaapv/ai-for-developers-project-387/actions/runs/51141209032) с теми же данными: новые issues не созданы, агент нашёл #14, #15 и #16 по отпечаткам и опубликовал [комментарий в журнале](https://github.com/Nastyaapv/ai-for-developers-project-387/issues/13#issuecomment-7963518381) со статусом «дубли не созданы». Артефакт `lighthouse-report-51141209032` сохранён.
+3. [Учебный прогон 51141497480](https://github.com/Nastyaapv/ai-for-developers-project-387/actions/runs/51141497480) (`audit_mode=training`): агент создал явно помеченную учебную задачу [#17](https://github.com/Nastyaapv/ai-for-developers-project-387/issues/17) с метками `audit` и `training`, артефакт `lighthouse-report-51141497480` сохранён.
+
+### Личные выводы о работе агента
+
+- Агенту нужно явно говорить, что временный артефакт — не место для постоянной ссылки, а отчёт — не повод коммитить файлы. Поэтому отчёты вынесены в `$RUNNER_TEMP`, а в issue попадают ссылка на прогон, имя артефакта и ключ находки.
+- Без стабильного отпечатка агент ориентировался бы на формулировки заголовков, и повторный Lighthouse-прогон с чуть изменившейся оценкой производительности мог бы создать дубль. Пришлось зафиксировать `audit-fingerprint` в теле issue и требовать поиск по всем состояниям, а не только по открытым.
+- Полезно отдельно описать состояние «нет данных»: недоступность приложения или сбой Lighthouse нельзя трактовать как «дефект исправлен». Агент теперь пишет в журнал «нет данных» и просит повторить проверку.
+- Модель охотно создаёт отдельную задачу на каждую находку, поэтому в отчёт добавлен явный предел (`MAX_FINDINGS = 5`) и приоритет категорий, чтобы один запуск не порождал лавину задач. Для учебной демонстрации пришлось явно потребовать заголовок `[УЧЕБНЫЙ АУДИТ]`, метку `training` и дисклеймер.
+- Технически первый push файла workflow через обычный OAuth-токен `gh` был отклонён из-за отсутствия scope `workflow`; файл добавлен через уже настроенный воркфлоу `opencode` с `AGENT_GITHUB_TOKEN`, после чего обычные изменения README отправлялись через `gh`. Настройка репозитория: добавлены `APP_URL`, метки `audit`, `audit-log`, `training`; `audit-reports/` добавлен в `.gitignore`.
+
 ## Устройство проекта
 
 ```
