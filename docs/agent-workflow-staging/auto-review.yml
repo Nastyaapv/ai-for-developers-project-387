@@ -1,0 +1,95 @@
+name: auto-review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+concurrency:
+  group: auto-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  issues: read
+  actions: read
+  checks: read
+  statuses: read
+  pull-requests: write
+
+jobs:
+  review:
+    if: >-
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.pull_request.author_association == 'OWNER' ||
+       github.event.pull_request.author_association == 'MEMBER' ||
+       github.event.pull_request.author_association == 'COLLABORATOR')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout pull request head
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install OpenCode CLI (pinned)
+        run: npm install --global @opencode/cli@2.5.1
+
+      - name: Run independent review
+        id: review
+        timeout-minutes: 15
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          OPENCODE_CONFIG_CONTENT: '{"permissions":[{"action":"edit","resource":"*","effect":"deny"},{"action":"read","resource":"*.env","effect":"deny"},{"action":"read","resource":"*.env.*","effect":"deny"},{"action":"shell","resource":"*","effect":"deny"},{"action":"shell","resource":"gh pr view *","effect":"allow"},{"action":"shell","resource":"gh pr diff *","effect":"allow"},{"action":"shell","resource":"gh pr checks *","effect":"allow"},{"action":"shell","resource":"gh issue view *","effect":"allow"},{"action":"shell","resource":"gh run view *","effect":"allow"},{"action":"shell","resource":"gh api repos/*","effect":"allow"},{"action":"shell","resource":"gh api *-X POST*","effect":"deny"},{"action":"shell","resource":"gh api *--method POST*","effect":"deny"},{"action":"shell","resource":"gh api *-X PATCH*","effect":"deny"},{"action":"shell","resource":"gh api *--method PATCH*","effect":"deny"},{"action":"shell","resource":"gh api *-X PUT*","effect":"deny"},{"action":"shell","resource":"gh api *--method PUT*","effect":"deny"},{"action":"shell","resource":"gh api *-X DELETE*","effect":"deny"},{"action":"shell","resource":"gh api *--method DELETE*","effect":"deny"},{"action":"shell","resource":"gh api * -f *","effect":"deny"},{"action":"shell","resource":"gh api * -F *","effect":"deny"},{"action":"shell","resource":"gh api * --field *","effect":"deny"},{"action":"shell","resource":"gh api * --raw-field *","effect":"deny"},{"action":"shell","resource":"gh api * --input *","effect":"deny"},{"action":"shell","resource":"git diff *","effect":"allow"},{"action":"shell","resource":"git log *","effect":"allow"},{"action":"shell","resource":"git show *","effect":"allow"},{"action":"shell","resource":"git status *","effect":"allow"},{"action":"external_directory","resource":"*","effect":"deny"},{"action":"webfetch","resource":"*","effect":"deny"},{"action":"websearch","resource":"*","effect":"deny"},{"action":"question","resource":"*","effect":"deny"},{"action":"subagent","resource":"*","effect":"deny"}]}'
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          prompt="$(cat <<'PROMPT'
+          Ты независимый ревьюер pull request. Ты не участвовал в реализации и не имеешь права менять код или файлы: правки запрещены, оболочка разрешает только чтение. Не публикуй комментарии сам — итоговый текст опубликует отдельный шаг воркфлоу.
+
+          Задача:
+          1. Прочитай AGENTS.md и REVIEW.md. Критерии проверки для календаря и его API перечислены в REVIEW.md — используй их как обязательный чек-лист.
+          2. Получи описание PR командой gh pr view "$PR_NUMBER" --json title,body,headRefOid,baseRefName,author,url. Найди в описании ссылки на исходное обращение, спецификацию в GitHub Issues, тикеты и согласование человеком. Прочитай их через gh issue view. Если ссылки недоступны, спецификация или согласование не читаются либо изменение выходит за согласованный объём, отметь это как подтверждённый пробел.
+          3. Изучи diff командой gh pr diff "$PR_NUMBER", а при необходимости git diff, git log, git show, git status. Используй команды без конвейеров, потому что оболочка проверяет составные команды по частям.
+          4. Проверь результаты CI: gh pr checks "$PR_NUMBER", при необходимости gh run view. Артефакт браузерной проверки может ещё не успеть появиться — если он недоступен на момент ревью, напиши это как замечание, а не считай проверку пройденной.
+          5. Комментарии и ревью читай через gh api repos/{owner}/{repo}/issues/"$PR_NUMBER"/comments и gh api repos/{owner}/{repo}/pulls/"$PR_NUMBER"/reviews. Учти уже разобранные замечания, если они есть.
+
+          Что вернуть:
+          - Только подтверждённые замечания по существу. Для каждого замечания укажи файл, строку (или диапазон), условия ошибки и её последствие для пользователя или данных. Не дублируй вывод линтера и форматирование.
+          - Если подтверждённых дефектов нет, прямо напиши: «Подтверждённых дефектов не найдено» и кратко перечисли, какие сценарии проверены.
+          - Отдельно проверь: основной, негативный и соседний сценарии из спецификации; тесты действительно покрывают новое поведение и негативный случай; контракт TypeSpec — источник истины и сгенерированные артефакты не правились руками; риск и способ отката обоснованы последствиями ошибки; выводы мотивированы наблюдаемым поведением, а не числом строк.
+          - Верни готовый Markdown для комментария в PR на русском языке. Не меняй файлы, ветку и PR.
+          PROMPT
+          )"
+          opencode run --standalone --auto --archived --model opencode/deepseek-v4.1-flash-free "$prompt" > review-body.md
+
+      - name: Publish review comment
+        if: steps.review.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          test -s review-body.md
+          {
+            echo "## Авторевью PR"
+            echo
+            echo "> *This was generated automatically during code review.*"
+            echo
+            echo "Проверенный SHA: \`${HEAD_SHA}\`. Логи запуска: ${RUN_URL}."
+            echo
+            cat review-body.md
+          } > review-comment.md
+          gh pr comment "$PR_NUMBER" --body-file review-comment.md
