@@ -339,6 +339,56 @@ describe('админка: встречи', () => {
     expect(listAdminBookings).toHaveBeenLastCalledWith({ query: { eventTypeId: 'archived-1' } });
   });
 
+  it('показывает ошибку из SDK-ответа для выбранного типа и повторяет запрос', async () => {
+    let attempts = 0;
+    vi.mocked(listAdminBookings).mockImplementation((options) => {
+      if (options?.query?.eventTypeId === 'archived-1') {
+        attempts += 1;
+        if (attempts === 1) {
+          return Promise.resolve({
+            error: {
+              type: 'invalid_event_type',
+              status: 400,
+              title: 'Некорректный тип встречи',
+              detail: 'Выбранный тип встречи не поддерживается.',
+            },
+            data: undefined,
+            response: new Response(),
+          }) as never;
+        }
+        return Promise.resolve({
+          data: [adminBookings[1]],
+          error: undefined,
+          response: new Response(),
+        }) as never;
+      }
+      return Promise.resolve({
+        data: adminBookings,
+        error: undefined,
+        response: new Response(),
+      }) as never;
+    });
+    renderPage();
+    await screen.findByText('Знакомство');
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Встречи' }));
+    expect(await screen.findByText('Иван')).toBeInTheDocument();
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Тип встречи' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'Старый формат', hidden: true }));
+
+    expect(await screen.findByText('Не удалось загрузить встречи')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Повторить' })).toBeInTheDocument();
+    expect(screen.queryByText('По выбранному типу предстоящих встреч нет')).not.toBeInTheDocument();
+    expect(screen.queryByText('Мария')).not.toBeInTheDocument();
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+    expect(listAdminBookings).toHaveBeenLastCalledWith({ query: { eventTypeId: 'archived-1' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить' }));
+    expect(await screen.findByText('Мария')).toBeInTheDocument();
+    expect(listAdminBookings).toHaveBeenLastCalledWith({ query: { eventTypeId: 'archived-1' } });
+    expect(listAdminBookings).toHaveBeenCalledTimes(3);
+  });
+
   it('не перезаписывает актуальный список устаревшим ответом', async () => {
     let resolveAll: (value: unknown) => void = () => {};
     let resolveArchived: (value: unknown) => void = () => {};
