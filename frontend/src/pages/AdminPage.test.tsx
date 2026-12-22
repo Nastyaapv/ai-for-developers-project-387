@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MantineProvider } from '@mantine/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -422,14 +422,14 @@ describe('админка: встречи', () => {
     });
     expect(await screen.findByText('Мария')).toBeInTheDocument();
 
-    resolveAll({
-      data: adminBookings,
-      error: undefined,
-      response: new Response(),
+    await act(async () => {
+      resolveAll({
+        data: adminBookings,
+        error: undefined,
+        response: new Response(),
+      });
     });
-    await waitFor(() => {
-      expect(screen.queryByText('Иван')).not.toBeInTheDocument();
-    });
+    expect(screen.queryByText('Иван')).not.toBeInTheDocument();
     expect(screen.getByText('Мария')).toBeInTheDocument();
   });
 });
