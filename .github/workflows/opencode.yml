@@ -77,4 +77,4 @@ jobs:
           if [ "$IS_PR" = "true" ]; then
             gh pr checkout "$ISSUE_NUMBER"
           fi
-          opencode run --standalone --auto --archived --model opencode/deepseek-v4.1-flash "$COMMENT_BODY"
+          opencode run --standalone --auto --archived --model opencode/deepseek-v4.1-flash-free "$COMMENT_BODY"

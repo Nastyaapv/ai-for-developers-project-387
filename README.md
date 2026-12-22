@@ -112,7 +112,7 @@ mise run check
 - **Событие:** `issue_comment` и `pull_request_review_comment`, только `types: [created]`.
 - **Команды:** `/opencode` и `/oc` в тексте комментария. Например: `/oc explain this issue`.
 - **Кто может вызвать:** только авторы с ролью OWNER, MEMBER или COLLABORATOR. Комментарии ботов игнорируются. PR из fork отклоняется до запуска агента.
-- **Модель:** `opencode/deepseek-v4.1-flash`. OpenCode CLI ставится на раннере в закреплённой версии после `actions/setup-node` (Node 24).
+- **Модель:** `opencode/deepseek-v4.1-flash-free`. OpenCode CLI ставится на раннере в закреплённой версии после `actions/setup-node` (Node 24).
 - **Назначение:** отвечает на команды и вносит правки в ветку PR.
 - **Результаты:** ответ появляется комментарием в issue или PR. Прогон виден во вкладке Actions, задание `opencode`.
 - **Ограничения:** `timeout-minutes: 30`, одна параллельная задача на номер issue или PR.
