@@ -12,3 +12,4 @@ coverage/
 frontend/test-results/
 frontend/playwright-report/
 .worktrees/
+audit-reports/

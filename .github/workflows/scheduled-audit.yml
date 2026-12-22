@@ -1,0 +1,149 @@
+name: scheduled-audit
+
+run-name: Lighthouse audit (${{ inputs.audit_mode || 'live' }})
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+      timezone: Europe/Moscow
+  workflow_dispatch:
+    inputs:
+      audit_mode:
+        description: 'Источник отчёта: live (реальный Lighthouse) или training (учебный отчёт с находкой)'
+        required: true
+        default: live
+        type: choice
+        options:
+          - live
+          - training
+
+concurrency:
+  group: scheduled-audit
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Prepare report directory outside working tree
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/audit-report"
+          echo "REPORT_DIR=$RUNNER_TEMP/audit-report" >> "$GITHUB_ENV"
+
+      - name: Collect Lighthouse report
+        env:
+          APP_URL: ${{ vars.APP_URL }}
+          AUDIT_MODE: ${{ inputs.audit_mode || 'live' }}
+        run: bash scripts/collect-audit-report.sh
+
+      - name: Show report summary
+        run: |
+          set -euo pipefail
+          cat "$REPORT_DIR/report.json" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload audit report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lighthouse-report-${{ github.run_id }}
+          path: ${{ runner.temp }}/audit-report/
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Install OpenCode CLI (pinned)
+        run: npm install --global @opencode/cli@2.5.1
+
+      - name: Ensure audit labels
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh label create audit --force --color 1d76db --description "Находка автоматического аудита"
+          gh label create audit-log --force --color 0e8a16 --description "Журнал автоматических аудитов"
+          gh label create training --force --color fbca04 --description "Учебная задача, не подтверждённый дефект"
+
+      - name: Run audit agent
+        timeout-minutes: 18
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          OPENCODE_CONFIG_CONTENT: '{"permissions":[{"action":"question","resource":"*","effect":"deny"}]}'
+          APP_URL: ${{ vars.APP_URL }}
+          AUDIT_MODE: ${{ inputs.audit_mode || 'live' }}
+          REPORT_FILE: ${{ runner.temp }}/audit-report/report.json
+          REPORT_ARTIFACT: lighthouse-report-${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          git config user.name "opencode-agent"
+          git config user.email "opencode-agent@users.noreply.github.com"
+
+          cat > "$RUNNER_TEMP/audit-prompt.txt" <<'PROMPT'
+          Ты выполняешь автоматический аудит приложения по расписанию (Lighthouse). Отвечай по-русски.
+
+          Данные запуска:
+          - Приложение: @@APP_URL@@
+          - Ссылка на прогон: @@RUN_URL@@
+          - Имя артефакта с исходным отчётом: @@REPORT_ARTIFACT@@
+          - Локальный путь к разобранному отчёту: @@REPORT_FILE@@ (JSON)
+          - Режим: @@AUDIT_MODE@@ (training = учебный отчёт с подготовленной находкой).
+
+          Все действия с GitHub выполняй через gh с токеном GH_TOKEN. Код не меняй, коммиты и PR не создавай. Не используй AGENT_GITHUB_TOKEN.
+
+          1. Прочитай отчёт из REPORT_FILE. Поле status равно ok или unavailable. Если поле training=true, это учебный отчёт с подготовленной находкой: он не подтверждает дефект приложения, а создаваемая по нему задача должна быть явно помечена как учебная.
+
+          2. Найди или создай единственный issue-журнал аудита. Сначала найди открытый issue с меткой audit-log командой gh issue list --state open --label audit-log --json number,title,url. Если его нет, создай issue с заголовком "Журнал аудита Lighthouse" и меткой audit-log, в теле кратко опиши, что сюда публикуются результаты регулярных запусков аудита. Запомни номер JOURNAL.
+
+          3. Если status=unavailable: это отсутствие данных, а не подтверждение исправления. Не создавай issue о находке и не пиши, что дефект исправлен. Добавь комментарий в JOURNAL: статус "нет данных", причина из поля error, проверенное приложение, ссылка на прогон @@RUN_URL@@, артефакт @@REPORT_ARTIFACT@@, требуется повторная проверка. Заверши работу.
+
+          4. Если status=ok и массив findings пуст: новых находок нет. Добавь комментарий в JOURNAL: статус "находок нет", проверенное приложение, ссылка на прогон @@RUN_URL@@, артефакт @@REPORT_ARTIFACT@@, оценки категорий categories. Новый issue не создавай.
+
+          5. Если status=ok и findings не пуст: обработай каждую находку.
+
+             5a. Ключ находки — поле key. Отпечаток для поиска дублей — строка audit-fingerprint: <key> в HTML-комментарии в теле issue.
+
+             5b. Найди существующие issues во всех состояниях с тем же отпечатком: запроси gh issue list --state all --limit 200 --json number,title,body,state,url,labels и отфильтруй по вхождению "audit-fingerprint: <key>" в body. Не ограничивайся поиском по заголовку.
+
+             5c. Если найден открытый issue с тем же отпечатком и новых сведений нет: не создавай новый issue и не дублируй одинаковый комментарий. В комментарии к JOURNAL укажи находку key, что она уже отслеживается в #N, и ссылку на текущий прогон @@RUN_URL@@. Если в отчёте появились действительно новые сведения (например, новая оценка или новый контекст), можно один раз дописать конкретное новое наблюдение в существующий issue со ссылкой на @@RUN_URL@@, без повтора прежнего текста.
+
+             5d. Если найден закрытый issue с тем же отпечатком и находка появилась снова, это возможный регресс. Создай новый issue о регрессии. В теле сошлись на прежний issue #N и на исправляющий PR или коммит из его обсуждения: изучи gh issue view N --json comments, gh pr list --state all --search N. Если исправляющий PR не найден, честно напиши, что связь с PR не установлена. В заголовке используй "Регрессия: <title> (#N)". В журнале отметь регрессию, новый issue и прежний #N.
+
+             5e. Если отпечатка нет ни в одном issue, создай отдельный issue по этой находке:
+             - Заголовок: для training=true начни с "[УЧЕБНЫЙ АУДИТ] " и далее краткое название находки; иначе "Аудит Lighthouse: " и краткое название находки.
+             - Метки: audit; для training=true также training. Метки уже должны существовать; если нет, создай их командой gh label create --force.
+             - Тело: начни с дисклеймера "> *This was generated by AI during scheduled audit.*". Для training=true явно напиши: "Учебная задача: подготовленная находка из учебного отчёта. Это не подтверждённый дефект приложения." Далее разделы "Проблема", "Предлагаемое действие" и "Связь с отчётом". В разделе проблемы опиши находку из title и description. В предлагаемом действии дай конкретный recommendation. В связи с отчётом укажи приложение @@APP_URL@@, постоянную ссылку на прогон @@RUN_URL@@, имя артефакта @@REPORT_ARTIFACT@@ и ключ находки. В тело включи HTML-комментарий <!-- audit-fingerprint: <key> -->. Не делай временную ссылку на артефакт единственным источником.
+             - Для training=true не утверждай, что дефект реально есть в приложении.
+
+             5f. В комментарий к JOURNAL добавь строку по каждой находке: ключ key, результат (создан issue #M, уже отслеживается #N, регрессия #M со ссылкой на #N) и ссылку на прогон @@RUN_URL@@.
+
+          6. В JOURNAL опубликуй один итоговый комментарий за запуск: режим @@AUDIT_MODE@@, приложение @@APP_URL@@, статус (находки, находок нет или нет данных), список находок с номерами issues или пометкой дубля, ссылка на прогон @@RUN_URL@@ и имя артефакта @@REPORT_ARTIFACT@@. При повторном запуске с теми же данными не создавай новые issues и не публикуй одинаковые комментарии к issue находки; достаточно нового комментария в JOURNAL с ссылкой на текущий прогон и указанием, что дубли не созданы.
+
+          7. Убедись, что созданные issues и комментарии действительно опубликованы. В финальном ответе перечисли номера issues, комментарии и краткий вывод.
+          PROMPT
+
+          sed -i \
+            -e "s|@@APP_URL@@|${APP_URL}|g" \
+            -e "s|@@AUDIT_MODE@@|${AUDIT_MODE}|g" \
+            -e "s|@@REPORT_FILE@@|${REPORT_FILE}|g" \
+            -e "s|@@REPORT_ARTIFACT@@|${REPORT_ARTIFACT}|g" \
+            -e "s|@@RUN_URL@@|${RUN_URL}|g" \
+            "$RUNNER_TEMP/audit-prompt.txt"
+
+          timeout --signal=TERM --kill-after=30s 15m \
+            opencode run --standalone --auto --archived \
+            --model opencode/deepseek-v4.1-flash-free \
+            "$(cat "$RUNNER_TEMP/audit-prompt.txt")"
