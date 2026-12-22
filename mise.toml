@@ -108,10 +108,11 @@ dir = "frontend"
 run = "npm run typecheck"
 
 [tasks.test]
-description = "Дымовые тесты бэкенда и фронтенда"
+description = "Дымовые тесты бэкенда, фронтенда и логики workflow"
 run = [
   { task = "test:backend" },
   { task = "test:frontend" },
+  { task = "test:workflow" },
 ]
 
 [tasks."test:backend"]
@@ -123,6 +124,10 @@ run = "go test ./..."
 description = "vitest"
 dir = "frontend"
 run = "npm test"
+
+[tasks."test:workflow"]
+description = "Тесты логики workflow: бюджет, причины отказа и права авторевью"
+run = "bash scripts/test-workflow-logic.sh"
 
 [tasks."playwright:install"]
 description = "Установить браузер Chromium для Playwright"

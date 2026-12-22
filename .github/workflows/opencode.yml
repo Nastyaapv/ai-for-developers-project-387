@@ -52,53 +52,15 @@ jobs:
             echo "Not a pull request, branch trust check is not required." >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Check PR run budget before model call
-        id: budget
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          ISSUE_NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
-          IS_PR: ${{ github.event.issue.pull_request != null || github.event_name == 'pull_request_review_comment' }}
-          RUN_LIMIT: "3"
-        run: |
-          set -euo pipefail
-          limit="$RUN_LIMIT"
-          used=0
-          if [ "$IS_PR" = "true" ]; then
-            prefix="opencode #${ISSUE_NUMBER} "
-            # GITHUB_TOKEN reads Actions history. The agent's token has no Actions write
-            # permission, so run history is a counter the agent cannot rewrite.
-            used=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/workflows/opencode.yml/runs?per_page=100" \
-              | jq -r \
-                --arg prefix "$prefix" \
-                --arg current "$GITHUB_RUN_ID" \
-                --argjson current_attempt "$GITHUB_RUN_ATTEMPT" '
-                [.[].workflow_runs[]
-                 | select(.display_title | startswith($prefix))
-                 | if (.id | tostring) == $current then
-                     $current_attempt - 1
-                   else
-                     select(.status == "completed" and .conclusion != "skipped")
-                     | .run_attempt
-                   end
-                ] | add // 0')
-          fi
-          echo "limit=$limit" >> "$GITHUB_OUTPUT"
-          echo "used=$used" >> "$GITHUB_OUTPUT"
-          if [ "$IS_PR" = "true" ] && [ "$used" -ge "$limit" ]; then
-            echo "exhausted=true" >> "$GITHUB_OUTPUT"
-            echo "PR #${ISSUE_NUMBER}: budget exhausted (${used}/${limit})" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "exhausted=false" >> "$GITHUB_OUTPUT"
-            if [ "$IS_PR" = "true" ]; then
-              echo "PR #${ISSUE_NUMBER}: admitted attempt $((used + 1))/${limit}" >> "$GITHUB_STEP_SUMMARY"
-            else
-              echo "Issue #${ISSUE_NUMBER}: PR run budget is not applied to issues" >> "$GITHUB_STEP_SUMMARY"
-            fi
-          fi
+      - name: Checkout
+        id: checkout
+        if: ${{ !cancelled() }}
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.AGENT_GITHUB_TOKEN }}
 
       - name: Check agent configuration
         id: config
-        if: steps.budget.outputs.exhausted != 'true'
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           AGENT_GITHUB_TOKEN: ${{ secrets.AGENT_GITHUB_TOKEN }}
@@ -115,16 +77,53 @@ jobs:
             exit 1
           fi
 
-      - name: Checkout
-        id: checkout
-        if: steps.budget.outputs.exhausted != 'true'
-        uses: actions/checkout@v4
-        with:
-          token: ${{ secrets.AGENT_GITHUB_TOKEN }}
+      - name: Check PR run budget before model call
+        id: budget
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+          IS_PR: ${{ github.event.issue.pull_request != null || github.event_name == 'pull_request_review_comment' }}
+          RUN_LIMIT: "3"
+        run: |
+          set -euo pipefail
+          limit="$RUN_LIMIT"
+          runs_file="$RUNNER_TEMP/runs.json"
+          used=0
+          if [ "$IS_PR" = "true" ]; then
+            prefix="opencode #${ISSUE_NUMBER} "
+            # GITHUB_TOKEN reads Actions history. The agent's token has no Actions write
+            # permission, so run history is a counter the agent cannot rewrite.
+            gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/workflows/opencode.yml/runs?per_page=100" > "$runs_file"
+            used=$(RUNS_JSON_FILE="$runs_file" \
+              CURRENT_RUN_ID="$GITHUB_RUN_ID" \
+              CURRENT_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
+              PREFIX="$prefix" \
+              IS_PR="$IS_PR" \
+              bash scripts/pr-run-budget.sh)
+          else
+            used=$(RUNS_JSON_FILE="" \
+              CURRENT_RUN_ID="$GITHUB_RUN_ID" \
+              CURRENT_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
+              PREFIX="" \
+              IS_PR="$IS_PR" \
+              bash scripts/pr-run-budget.sh)
+          fi
+          echo "limit=$limit" >> "$GITHUB_OUTPUT"
+          echo "used=$used" >> "$GITHUB_OUTPUT"
+          if [ "$IS_PR" = "true" ] && [ "$used" -ge "$limit" ]; then
+            echo "exhausted=true" >> "$GITHUB_OUTPUT"
+            echo "PR #${ISSUE_NUMBER}: budget exhausted (${used}/${limit})" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "exhausted=false" >> "$GITHUB_OUTPUT"
+            if [ "$IS_PR" = "true" ]; then
+              echo "PR #${ISSUE_NUMBER}: admitted attempt $((used + 1))/${limit}" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "Issue #${ISSUE_NUMBER}: PR run budget is not applied to issues" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
 
       - name: Setup Node 24
         id: node
-        if: steps.budget.outputs.exhausted != 'true'
         uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -164,7 +163,11 @@ jobs:
           git config user.name "opencode-agent"
           git config user.email "opencode-agent@users.noreply.github.com"
           if [ "$IS_PR" = "true" ]; then
-            gh pr checkout "$ISSUE_NUMBER"
+            if ! gh pr checkout "$ISSUE_NUMBER"; then
+              echo "infra" > "$RUNNER_TEMP/agent_reason"
+              echo "Failed to check out PR #${ISSUE_NUMBER}; model was not started" >&2
+              exit 1
+            fi
           fi
           set +e
           timeout --signal=TERM --kill-after=30s 20m \
@@ -215,22 +218,9 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          reason=""
-          if [ "$EXHAUSTED" = "true" ]; then
-            reason="limit_exhausted"
-          elif [ -f "$RUNNER_TEMP/agent_reason" ]; then
-            reason=$(cat "$RUNNER_TEMP/agent_reason")
-          elif [ "$FORK_OUTCOME" = "failure" ]; then
-            reason="fork_rejected"
-          elif [ "$BUDGET_OUTCOME" = "failure" ] || [ "$CONFIG_OUTCOME" = "failure" ] || \
-               [ "$CHECKOUT_OUTCOME" = "failure" ] || [ "$NODE_OUTCOME" = "failure" ] || \
-               [ "$CLI_OUTCOME" = "failure" ] || [ "$VERIFY_OUTCOME" = "failure" ] || \
-               [ "$GLOBAL_SKILLS_OUTCOME" = "failure" ]; then
-            reason="infra"
-          elif [ "$AGENT_OUTCOME" = "failure" ]; then
-            reason="agent_failed"
-          else
-            reason="agent_failed"
+          reason="infra"
+          if [ -f scripts/agent-outcome-reason.sh ]; then
+            reason=$(bash scripts/agent-outcome-reason.sh)
           fi
 
           head_sha="${GITHUB_SHA}"
