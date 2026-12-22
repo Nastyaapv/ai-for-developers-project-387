@@ -8,14 +8,6 @@ concurrency:
   group: auto-review-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
-permissions:
-  contents: read
-  issues: read
-  actions: read
-  checks: read
-  statuses: read
-  pull-requests: write
-
 jobs:
   review:
     if: >-
@@ -26,6 +18,13 @@ jobs:
        github.event.pull_request.author_association == 'COLLABORATOR')
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: read
+      actions: read
+      checks: read
+      statuses: read
+      pull-requests: read
     steps:
       - name: Checkout pull request head
         uses: actions/checkout@v4
@@ -48,14 +47,14 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
-          OPENCODE_CONFIG_CONTENT: '{"permissions":[{"action":"edit","resource":"*","effect":"deny"},{"action":"read","resource":"*.env","effect":"deny"},{"action":"read","resource":"*.env.*","effect":"deny"},{"action":"shell","resource":"*","effect":"deny"},{"action":"shell","resource":"gh pr view *","effect":"allow"},{"action":"shell","resource":"gh pr diff *","effect":"allow"},{"action":"shell","resource":"gh pr checks *","effect":"allow"},{"action":"shell","resource":"gh issue view *","effect":"allow"},{"action":"shell","resource":"gh run view *","effect":"allow"},{"action":"shell","resource":"gh api repos/*","effect":"allow"},{"action":"shell","resource":"gh api *-X POST*","effect":"deny"},{"action":"shell","resource":"gh api *--method POST*","effect":"deny"},{"action":"shell","resource":"gh api *-X PATCH*","effect":"deny"},{"action":"shell","resource":"gh api *--method PATCH*","effect":"deny"},{"action":"shell","resource":"gh api *-X PUT*","effect":"deny"},{"action":"shell","resource":"gh api *--method PUT*","effect":"deny"},{"action":"shell","resource":"gh api *-X DELETE*","effect":"deny"},{"action":"shell","resource":"gh api *--method DELETE*","effect":"deny"},{"action":"shell","resource":"gh api * -f *","effect":"deny"},{"action":"shell","resource":"gh api * -F *","effect":"deny"},{"action":"shell","resource":"gh api * --field *","effect":"deny"},{"action":"shell","resource":"gh api * --raw-field *","effect":"deny"},{"action":"shell","resource":"gh api * --input *","effect":"deny"},{"action":"shell","resource":"git diff *","effect":"allow"},{"action":"shell","resource":"git log *","effect":"allow"},{"action":"shell","resource":"git show *","effect":"allow"},{"action":"shell","resource":"git status *","effect":"allow"},{"action":"external_directory","resource":"*","effect":"deny"},{"action":"webfetch","resource":"*","effect":"deny"},{"action":"websearch","resource":"*","effect":"deny"},{"action":"question","resource":"*","effect":"deny"},{"action":"subagent","resource":"*","effect":"deny"}]}'
+          OPENCODE_CONFIG_CONTENT: '{"permissions":[{"action":"edit","resource":"*","effect":"deny"},{"action":"read","resource":"*.env","effect":"deny"},{"action":"read","resource":"*.env.*","effect":"deny"},{"action":"shell","resource":"*","effect":"deny"},{"action":"shell","resource":"gh pr view *","effect":"allow"},{"action":"shell","resource":"gh pr diff *","effect":"allow"},{"action":"shell","resource":"gh pr checks *","effect":"allow"},{"action":"shell","resource":"gh issue view *","effect":"allow"},{"action":"shell","resource":"gh run view *","effect":"allow"},{"action":"shell","resource":"gh api repos/*","effect":"allow"},{"action":"shell","resource":"gh api *-X POST*","effect":"deny"},{"action":"shell","resource":"gh api *--method POST*","effect":"deny"},{"action":"shell","resource":"gh api *-X PATCH*","effect":"deny"},{"action":"shell","resource":"gh api *--method PATCH*","effect":"deny"},{"action":"shell","resource":"gh api *-X PUT*","effect":"deny"},{"action":"shell","resource":"gh api *--method PUT*","effect":"deny"},{"action":"shell","resource":"gh api *-X DELETE*","effect":"deny"},{"action":"shell","resource":"gh api *--method DELETE*","effect":"deny"},{"action":"shell","resource":"gh api *--method=*","effect":"deny"},{"action":"shell","resource":"gh api *--method *","effect":"deny"},{"action":"shell","resource":"gh api *-X *","effect":"deny"},{"action":"shell","resource":"gh api * -X *","effect":"deny"},{"action":"shell","resource":"gh api * -X*","effect":"deny"},{"action":"shell","resource":"gh api * -f *","effect":"deny"},{"action":"shell","resource":"gh api * -f*","effect":"deny"},{"action":"shell","resource":"gh api * -F *","effect":"deny"},{"action":"shell","resource":"gh api * -F*","effect":"deny"},{"action":"shell","resource":"gh api * --field *","effect":"deny"},{"action":"shell","resource":"gh api *--field=*","effect":"deny"},{"action":"shell","resource":"gh api *--field*","effect":"deny"},{"action":"shell","resource":"gh api * --raw-field *","effect":"deny"},{"action":"shell","resource":"gh api *--raw-field*","effect":"deny"},{"action":"shell","resource":"gh api * --input *","effect":"deny"},{"action":"shell","resource":"gh api *--input*","effect":"deny"},{"action":"shell","resource":"git diff *","effect":"allow"},{"action":"shell","resource":"git log *","effect":"allow"},{"action":"shell","resource":"git show *","effect":"allow"},{"action":"shell","resource":"git status *","effect":"allow"},{"action":"external_directory","resource":"*","effect":"deny"},{"action":"webfetch","resource":"*","effect":"deny"},{"action":"websearch","resource":"*","effect":"deny"},{"action":"question","resource":"*","effect":"deny"},{"action":"subagent","resource":"*","effect":"deny"}]}'
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           prompt="$(cat <<'PROMPT'
-          Ты независимый ревьюер pull request. Ты не участвовал в реализации и не имеешь права менять код или файлы: правки запрещены, оболочка разрешает только чтение. Не публикуй комментарии сам — итоговый текст опубликует отдельный шаг воркфлоу.
+          Ты независимый ревьюер pull request. Ты не участвовал в реализации и не имеешь права менять код или файлы: правки запрещены, оболочка разрешает только чтение, а токен ревью — read-only. Не публикуй комментарии сам — итоговый текст опубликует отдельный job воркфлоу.
 
           Задача:
           1. Прочитай AGENTS.md и REVIEW.md. Критерии проверки для календаря и его API перечислены в REVIEW.md — используй их как обязательный чек-лист.
@@ -73,16 +72,39 @@ jobs:
           )"
           opencode run --standalone --auto --archived --model opencode/deepseek-v4.1-flash-free "$prompt" > review-body.md
 
-      - name: Publish review comment
+      - name: Upload review artifact
         if: steps.review.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: review-body
+          path: review-body.md
+          if-no-files-found: error
+
+  publish:
+    needs: review
+    if: needs.review.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      pull-requests: write
+    steps:
+      - name: Download review artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: review-body
+          path: review-artifact
+
+      - name: Publish review comment
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          test -s review-body.md
+          test -s review-artifact/review-body.md
           {
             echo "## Авторевью PR"
             echo
@@ -90,6 +112,6 @@ jobs:
             echo
             echo "Проверенный SHA: \`${HEAD_SHA}\`. Логи запуска: ${RUN_URL}."
             echo
-            cat review-body.md
+            cat review-artifact/review-body.md
           } > review-comment.md
           gh pr comment "$PR_NUMBER" --body-file review-comment.md
